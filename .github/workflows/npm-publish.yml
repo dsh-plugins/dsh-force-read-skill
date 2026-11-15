@@ -28,6 +28,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm pack --dry-run
+      - name: Test release version bump
+        run: node --test scripts/bump-next-patch.test.mjs
 
   publish:
     name: Publish to npm
@@ -80,10 +82,13 @@ jobs:
           fi
 
   dump-latest:
-    name: Update npm latest metadata
+    name: Update npm latest and next patch version
     needs: publish
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    concurrency:
+      group: npm-release-writeback
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -94,14 +99,21 @@ jobs:
         with:
           node-version: '24'
       - run: node scripts/dump-npm-latest.mjs
-      - name: Commit npm metadata
+      - name: Bump next patch version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/bump-next-patch.mjs
+      - name: Commit npm metadata and next patch version
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add npm-latest.json
+          git add npm-latest.json package.json
+          for lockfile in package-lock.json npm-shrinkwrap.json; do
+            if [ -f "$lockfile" ]; then
+              git add "$lockfile"
+            fi
+          done
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): 更新 npm 正式版元数据"
-            git fetch origin main
-            git rebase origin/main
+            git commit -m "chore(release): 更新正式版元数据并递增 patch [skip ci]"
             git push origin main
           fi
