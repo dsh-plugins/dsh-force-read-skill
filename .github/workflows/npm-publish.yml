@@ -28,92 +28,18 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm pack --dry-run
-      - name: Test release version bump
-        run: node --test scripts/bump-next-patch.test.mjs
 
   publish:
     name: Publish to npm
-    needs: quality
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6.4.0
-        with:
-          node-version: '24'
-          registry-url: https://registry.npmjs.org
-          package-manager-cache: false
-      - run: npm ci
-      - name: Publish exact version
-        run: |
-          set -euo pipefail
-          name="$(node -p "require('./package.json').name")"
-          base="$(node -p "require('./package.json').version")"
-          if [[ ! "$base" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::package.json 版本必须使用 X.Y.Z 格式"
-            exit 1
-          fi
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            if [[ "$GITHUB_REF_NAME" != "v$base" ]]; then
-              echo "::error::标签 $GITHUB_REF_NAME 必须与 v$base 一致"
-              exit 1
-            fi
-            version="$base"
-            channel=latest
-          else
-            version="${base}-dev.${GITHUB_RUN_ID}"
-            channel=next
-            npm version "$version" --no-git-tag-version --ignore-scripts
-          fi
-          if published_sha="$(npm view "$name@$version" gitHead --registry=https://registry.npmjs.org 2>&1)"; then
-            if [[ "$published_sha" != "$GITHUB_SHA" ]]; then
-              echo "::error::$name@$version 已发布，gitHead 与当前提交不一致"
-              exit 1
-            fi
-            echo "$name@$version 已由当前提交发布"
-          elif [[ "$published_sha" == *E404* ]]; then
-            npm publish --tag "$channel"
-          else
-            printf '%s\n' "$published_sha" >&2
-            exit 1
-          fi
-
-  dump-latest:
-    name: Update npm latest and next patch version
-    needs: publish
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: npm-release-writeback
-      cancel-in-progress: false
+    needs: "quality"
+    if: >-
+      github.event_name == 'push'
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: main
-      - uses: actions/setup-node@v6.4.0
-        with:
-          node-version: '24'
-      - run: node scripts/dump-npm-latest.mjs
-      - name: Bump next patch version
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: node scripts/bump-next-patch.mjs
-      - name: Commit npm metadata and next patch version
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add npm-latest.json package.json
-          for lockfile in package-lock.json npm-shrinkwrap.json; do
-            if [ -f "$lockfile" ]; then
-              git add "$lockfile"
-            fi
-          done
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(release): 更新正式版元数据并递增 patch [skip ci]"
-            git push origin main
-          fi
+      id-token: write
+    uses: dsh-plugins/dsh-npm-publish/.github/workflows/npm-publish.yml@main
+    with:
+      sync-lockfile: true
+      verify-git-head: true
+      install-command: "npm ci"
+      prepare-command: ":"
