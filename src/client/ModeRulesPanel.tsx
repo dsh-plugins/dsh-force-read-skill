@@ -1,23 +1,17 @@
 /**
  * “按模式设置必读 SKILL”管理面板。
  *
- * 模板为该面板声明了 `field: ['modes']`，因此 loader 会把卡片草稿里
+ * 模板为该面板声明了 `field: ['modes']`，因此 @dsh-plugin/dsh-config-api 会把卡片草稿里
  * `modes` 的当前值与 setter 传进来：面板只改草稿，由卡片的「保存」按钮
  * （和 Ctrl+S）连同修订号一起提交，不再有第二套保存入口。
  *
- * 旧版 loader 不传 `value`/`setValue`，此时退回自带草稿与独立保存。
+ * 未传 `value`/`setValue` 时退回自带草稿与独立保存。
  *
  * @module dsh-force-read-skill/client/ModeRulesPanel
  */
 import * as React from 'react';
-import {
-  Button,
-  Icon,
-  Scrollbar,
-  Switch,
-  type ConfigPanelProps,
-  type ConfigValues,
-} from '@dsh-plugin/dsh-loader/client';
+import { Button, Icon, Switch } from '@dsh-plugin/dsh-ui-components';
+import { Scrollbar, type ConfigPanelProps, type ConfigValues } from '@dsh-plugin/dsh-config-api/client';
 import type { CatalogMode, CatalogPayload, ModeSetting } from '../shared.js';
 import { SkillMultiSelect } from './SkillMultiSelect.js';
 import { PANEL_CSS } from './styles.js';
@@ -208,7 +202,7 @@ export function ModeRulesPanel({ view, client, value, setValue }: ModeRulesPanel
     <style>{PANEL_CSS}</style>
     <div className="dfrs-toolbar">
       <span className="dfrs-grow dfrs-status">共 {rows.length} 个模式，{active} 个生效（已开启且至少选择 1 个 SKILL）。</span>
-      <Button small icon="Refresh" onClick={() => setReload(value => value + 1)}>刷新技能列表</Button>
+      <Button variant="secondary" size="sm" icon={<Icon name="Refresh" size={14} />} onClick={() => setReload(value => value + 1)}>刷新技能列表</Button>
     </div>
     {loadError !== '' && <p className="dfrs-alert" role="alert">读取技能目录失败：{loadError}</p>}
     <Scrollbar style={{ maxHeight: 420 }} aria-label="按模式配置必读 SKILL">
@@ -224,7 +218,7 @@ export function ModeRulesPanel({ view, client, value, setValue }: ModeRulesPanel
                 checked={enabled}
                 disabled={blocked}
                 aria-label={`${name}：强制阅读 SKILL`}
-                onChange={event => update(mode.id, { enabled: event.target.checked })}
+                onChange={checked => update(mode.id, { enabled: checked })}
               />
               <span className="dfrs-mode-name">{name}</span>
               {info?.isDefault === true && <span className="dfrs-badge">默认模式</span>}
@@ -259,12 +253,12 @@ export function ModeRulesPanel({ view, client, value, setValue }: ModeRulesPanel
       {bound
         ? <span className="dfrs-grow dfrs-status">改动随本卡片的「保存」一并提交。</span>
         : <>
-          <Button variant="primary" small loading={saving} disabled={!dirty || saving} onClick={save}>保存</Button>
-          <Button small disabled={!dirty || saving} onClick={discard}>取消修改</Button>
+          <Button variant="primary" size="sm" loading={saving} disabled={!dirty || saving} onClick={save}>保存</Button>
+          <Button variant="secondary" size="sm" disabled={!dirty || saving} onClick={discard}>取消修改</Button>
           <span className="dfrs-grow"/>
           {dirty && <span className="dfrs-status">有未保存的修改</span>}
         </>}
-      <Button small disabled={saving} onClick={disableAll}>全部关闭</Button>
+      <Button variant="secondary" size="sm" disabled={saving} onClick={disableAll}>全部关闭</Button>
       {notice !== '' && <span className="dfrs-status" role="status">{notice}</span>}
     </div>
     {saveError !== '' && <p className="dfrs-alert" role="alert">保存失败：{saveError}</p>}

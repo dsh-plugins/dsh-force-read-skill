@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { defaultsFor } from '@dsh-plugin/dsh-loader/config';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import test, { after } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { apply } from '../lib/index.js';
 
 const denied = { kind: 'deny', reason: 'You must read those skills that you should read.' };
 const allowed = { kind: 'allow' };
+const CONFIG_ROUTE = '/api/dsh-config/dsh-force-read-skill';
+const CONFIG_PATH = `${CONFIG_ROUTE}/dsh-force-read-skill`;
+const tempDirs = [];
+
+after(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /** 每个模式可见的技能目录；用于验证选项按模式作用域取，而不是全局并集。 */
 const scoped = {
@@ -36,41 +49,68 @@ const registry = {
   },
 };
 
+function makeProfileFixture(seed) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-force-read-skill-'));
+  tempDirs.push(dir);
+  const manifest = join(dir, 'package.json');
+  writeFileSync(manifest, JSON.stringify({ dsh: { profile: {} } }));
+  if (seed !== undefined) {
+    const configDir = join(dir, 'config', 'dsh-force-read-skill');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({ formatVersion: 1, revision: 0, value: seed }));
+  }
+  return { dir, baseUrl: pathToFileURL(manifest).href };
+}
+
+function createBridgeCaller(routes) {
+  return async (method, url, body) => {
+    const route = routes.find(entry => url === entry.path || url.startsWith(`${entry.path}/`));
+    assert.ok(route, `expected route for ${url}`);
+    const payload = body === undefined ? '' : JSON.stringify(body);
+    const req = Readable.from(payload ? [Buffer.from(payload, 'utf8')] : []);
+    req.method = method;
+    req.url = url;
+    req.headers = {
+      host: 'localhost',
+      origin: 'http://localhost',
+      'sec-fetch-site': 'same-origin',
+      ...(payload ? { 'content-type': 'application/json' } : {}),
+    };
+    let raw = '';
+    const res = {
+      statusCode: 200,
+      headersSent: false,
+      destroyed: false,
+      setHeader() {},
+      writeHead(code) { this.statusCode = code; },
+      end(chunk = '') { raw += String(chunk); this.writableEnded = true; },
+      on() {},
+      removeListener() {},
+      writableEnded: false,
+    };
+    await route.handler(req, res, { principal: { kind: 'owner' } });
+    return { statusCode: res.statusCode, body: JSON.parse(raw) };
+  };
+}
+
 async function mount({ preset = 'standard', seed, presets = registry } = {}) {
   const listeners = new Map();
+  const routes = [];
   const events = [];
+  const profile = makeProfileFixture(seed);
   const services = {
-    tools: { guard: listener => { services.guardListener = listener; } },
+    tools: { guard: listener => { services.guardListener = listener; return () => {}; } },
     agentPresets: presets,
-  };
-  let value;
-  const updates = [];
-  const operations = new Map();
-  const handle = {
-    get: () => ({ value, revision: updates.length }),
-    update: async (next, revision) => {
-      assert.equal(revision, updates.length);
-      value = { ...value, ...next };
-      updates.push(next);
-      return { value, revision: updates.length };
-    },
-    registerOperation: (id, handler) => {
-      operations.set(id, handler);
-      return () => operations.delete(id);
-    },
-  };
-  const releases = [];
-  await apply({
-    dshLoader: {
-      config: {
-        register(_ctx, template) {
-          value = { ...defaultsFor(template.fields), ...seed };
-          return handle;
-        },
+    webServer: {
+      register: route => {
+        routes.push(route);
+        return () => {};
       },
-      services: { get: name => services[name] },
-      llm: { createUserMessage: message => message },
     },
+  };
+  await apply({
+    baseUrl: profile.baseUrl,
+    get: name => services[name],
     skills: {
       list: async options => {
         const id = options?.scope?.preset;
@@ -78,18 +118,35 @@ async function mount({ preset = 'standard', seed, presets = registry } = {}) {
         return (id === undefined ? catalog : scoped[id] ?? []).map(name => ({ name }));
       },
     },
-    effect: setup => setup(),
+    effect: setup => setup() ?? (() => {}),
     on: (event, listener) => listeners.set(event, listener),
   });
-  // 面板操作需要等到 apply 内部注册完成；上面 apply 已 await，可直接取。
+  const callBridge = createBridgeCaller(routes);
+  const readSnapshot = async () => {
+    const res = await callBridge('GET', CONFIG_PATH);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.ok, true);
+    return res.body.value;
+  };
+  const setConfig = async patch => {
+    const current = await readSnapshot();
+    const res = await callBridge('POST', CONFIG_PATH, {
+      value: { ...current.value, ...patch },
+      expectedRevision: current.revision,
+    });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ok, true, JSON.stringify(res.body));
+    return res.body.value;
+  };
+  const diskConfig = () => JSON.parse(readFileSync(join(profile.dir, 'config', 'dsh-force-read-skill', 'config.json'), 'utf8'));
   const session = { preset, snapshotEvents: () => events };
   const agent = { session };
   const exec = overrides => ({ name: 'read', agent, ...overrides });
   return {
     events,
-    updates,
-    operations,
-    get value() { return value; },
+    diskConfig,
+    readSnapshot,
+    setConfig,
     agent,
     check: (name = 'read', overrides) => listeners.get('tools/pre-execute')(exec({ name, ...overrides }), async () => allowed),
     guard: (name = 'read') => services.guardListener(exec({ name })),
@@ -97,7 +154,12 @@ async function mount({ preset = 'standard', seed, presets = registry } = {}) {
       { name: 'skill', agent, parent }, result, async () => ({ kind: 'accept' }),
     ),
     preStep: (messages, next) => listeners.get('agent/pre-step')({ agent, messages, signal: new AbortController().signal }, next),
-    catalog: async () => (await operations.get('catalog')({ input: {}, config: { value, revision: updates.length }, signal: new AbortController().signal })).value,
+    catalog: async () => {
+      const res = await callBridge('POST', `${CONFIG_PATH}/operations/catalog`, { input: {} });
+      assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+      assert.equal(res.body.ok, true, JSON.stringify(res.body));
+      return res.body.value.value;
+    },
   };
 }
 
@@ -111,11 +173,13 @@ function readSkill(events, name, isError, role = 'tool') {
 }
 
 test('按模式开关：关闭该模式后不拦截，其他模式不受影响', async () => {
-  const { events, value, check, guard } = await mount();
-  value.modes = [
-    { id: 'standard', enabled: true, skills: ['example'] },
-    { id: 'ptc', enabled: false, skills: ['example'] },
-  ];
+  const { events, setConfig, check, guard } = await mount();
+  await setConfig({
+    modes: [
+      { id: 'standard', enabled: true, skills: ['example'] },
+      { id: 'ptc', enabled: false, skills: ['example'] },
+    ],
+  });
   assert.deepEqual(await check('read'), denied);
   assert.equal(guard('read'), denied.reason);
   assert.deepEqual(await check('skill'), allowed);
@@ -126,31 +190,33 @@ test('按模式开关：关闭该模式后不拦截，其他模式不受影响',
 });
 
 test('模式未启用时不拦截，即使配置了必读列表', async () => {
-  const { value, check } = await mount({ preset: 'ptc' });
-  value.modes = [
-    { id: 'standard', enabled: true, skills: ['alpha'] },
-    { id: 'ptc', enabled: false, skills: ['beta'] },
-  ];
+  const { setConfig, check } = await mount({ preset: 'ptc' });
+  await setConfig({
+    modes: [
+      { id: 'standard', enabled: true, skills: ['alpha'] },
+      { id: 'ptc', enabled: false, skills: ['beta'] },
+    ],
+  });
   assert.deepEqual(await check('read'), allowed);
 });
 
 test('总开关关闭后所有模式都不拦截', async () => {
-  const { value, check } = await mount();
-  value.modes = [{ id: 'standard', enabled: true, skills: ['alpha'] }];
+  const { setConfig, check } = await mount();
+  await setConfig({ modes: [{ id: 'standard', enabled: true, skills: ['alpha'] }] });
   assert.deepEqual(await check('read'), denied);
-  value.enabled = false;
+  await setConfig({ enabled: false });
   assert.deepEqual(await check('read'), allowed);
 });
 
 test('模式开启但列表为空时不拦截', async () => {
-  const { value, check } = await mount();
-  value.modes = [{ id: 'standard', enabled: true, skills: [] }];
+  const { setConfig, check } = await mount();
+  await setConfig({ modes: [{ id: 'standard', enabled: true, skills: [] }] });
   assert.deepEqual(await check('read'), allowed);
 });
 
 test('列表匹配任一名称，成功后放行到下一次成功压缩', async () => {
-  const { events, value, check } = await mount();
-  value.modes = [{ id: 'standard', enabled: true, skills: ['foo', 'bar'] }];
+  const { events, setConfig, check } = await mount();
+  await setConfig({ modes: [{ id: 'standard', enabled: true, skills: ['foo', 'bar'] }] });
   assert.deepEqual(await check('read'), denied);
   readSkill(events, 'example', false);
   events.push({ type: 'step/end' });
@@ -165,46 +231,43 @@ test('列表匹配任一名称，成功后放行到下一次成功压缩', async
 });
 
 test('没有 skill 工具的模式（极简）跳过拦截', async () => {
-  const { value, check } = await mount({ preset: 'minimal' });
-  value.modes = [{ id: 'minimal', enabled: true, skills: ['alpha'] }];
+  const { setConfig, check } = await mount({ preset: 'minimal' });
+  await setConfig({ modes: [{ id: 'minimal', enabled: true, skills: ['alpha'] }] });
   assert.deepEqual(await check('read'), allowed);
 });
 
 test('无法解析预设时放行；注册表缺失时退化为标准分组', async () => {
-  const { value, check } = await mount({ preset: null });
-  value.modes = [{ id: 'standard', enabled: true, skills: ['alpha'] }];
+  const { setConfig, check } = await mount({ preset: null });
+  await setConfig({ modes: [{ id: 'standard', enabled: true, skills: ['alpha'] }] });
   assert.deepEqual(await check('read'), denied);
 
   const listeners = new Map();
-  let plainValue;
-  const plainServices = { tools: { guard: () => () => {} } };
+  const routes = [];
+  const profile = makeProfileFixture();
+  const plainServices = {
+    tools: { guard: () => () => {} },
+    webServer: { register: route => { routes.push(route); return () => {}; } },
+  };
   await apply({
-    dshLoader: {
-      config: {
-        register(_ctx, template) {
-          plainValue = defaultsFor(template.fields);
-          return {
-            get: () => ({ value: plainValue, revision: 0 }),
-            update: async () => ({ value: plainValue, revision: 0 }),
-            registerOperation: () => () => {},
-          };
-        },
-      },
-      services: { get: name => plainServices[name] },
-      llm: { createUserMessage: message => message },
-    },
+    baseUrl: profile.baseUrl,
+    get: name => plainServices[name],
     skills: { list: async () => catalog.map(name => ({ name })) },
-    effect: setup => setup(),
+    effect: setup => setup() ?? (() => {}),
     on: (event, listener) => listeners.set(event, listener),
   });
+  const callBridge = createBridgeCaller(routes);
+  const current = (await callBridge('GET', CONFIG_PATH)).body.value;
+  await callBridge('POST', CONFIG_PATH, {
+    value: { ...current.value, modes: [{ id: 'standard', enabled: true, skills: ['alpha'] }] },
+    expectedRevision: current.revision,
+  });
   const exec = { name: 'read', agent: { session: { snapshotEvents: () => [] } } };
-  plainValue.modes = [{ id: 'standard', enabled: true, skills: ['alpha'] }];
   assert.deepEqual(await listeners.get('tools/pre-execute')(exec, async () => allowed), allowed);
 });
 
 test('PTC 在正文进入会话后放行其他工具', async () => {
-  const { events, value, check, finishSkill } = await mount({ preset: 'ptc' });
-  value.modes = [{ id: 'ptc', enabled: true, skills: ['example'] }];
+  const { events, setConfig, check, finishSkill } = await mount({ preset: 'ptc' });
+  await setConfig({ modes: [{ id: 'ptc', enabled: true, skills: ['example'] }] });
   const parent = {};
   assert.deepEqual(await check('run_code'), allowed);
   const content = [{ type: 'text', text: '<skill_content name="example">\nExample instructions.\n</skill_content>' }];
@@ -216,17 +279,18 @@ test('PTC 在正文进入会话后放行其他工具', async () => {
 });
 
 test('旧版 requiredSkills 与 presets 迁移进 modes 并清空旧字段', async () => {
-  const { value, updates, check } = await mount({
+  const { diskConfig, readSnapshot, check } = await mount({
     seed: { requiredSkills: ['foo', 'bar'], presets: { ptc: ['beta'], standard: ['bar'] } },
   });
-  assert.equal(updates.length, 1);
-  assert.deepEqual(updates[0].modes, [
-    { id: 'ptc', enabled: true, skills: ['beta'] },
+  const snapshot = await readSnapshot();
+  assert.equal(snapshot.revision, 1);
+  assert.deepEqual(snapshot.value.modes, [
     { id: 'standard', enabled: true, skills: ['bar', 'foo'] },
+    { id: 'ptc', enabled: true, skills: ['beta'] },
   ]);
-  assert.deepEqual(updates[0].requiredSkills, []);
-  assert.deepEqual(updates[0].presets, {});
-  assert.deepEqual(value.modes.find(mode => mode.id === 'standard').skills, ['bar', 'foo']);
+  assert.deepEqual(snapshot.value.requiredSkills, []);
+  assert.deepEqual(snapshot.value.presets, { standard: [], ptc: [], minimal: [] });
+  assert.deepEqual(diskConfig().value.modes.find(mode => mode.id === 'standard').skills, ['bar', 'foo']);
   assert.deepEqual(await check('read'), denied);
 });
 
@@ -269,8 +333,8 @@ test('catalog 释放每个模式的租约，未知模式只标记该模式', asy
 });
 
 test('紧跟 skill-catalog 注入未读必读 SKILL 提示，读齐后不再注入', async () => {
-  const { events, value, preStep } = await mount();
-  value.modes = [{ id: 'standard', enabled: true, skills: ['foo', 'bar'] }];
+  const { events, setConfig, preStep } = await mount();
+  await setConfig({ modes: [{ id: 'standard', enabled: true, skills: ['foo', 'bar'] }] });
   const catalogMessage = { id: 'c1', role: 'user', source: { kind: 'skill-catalog' }, content: [] };
   const prior = { id: 'c0', role: 'user', source: { kind: 'user' }, content: [] };
   const base = { kind: 'enter', messages: [prior, catalogMessage] };

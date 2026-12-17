@@ -1,12 +1,19 @@
-import type { CordisContext, HostAPI } from '@dsh-plugin/dsh-loader';
-import { defineConfig, type ConfigField, type ConfigValue } from '@dsh-plugin/dsh-loader/config';
+import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm';
+import { defineConfig, registerPluginConfig, type ConfigField, type ConfigValue } from '@dsh-plugin/dsh-config-api/host';
 import { hasReadSkill, missingSkills, readSkillName, type ContentBlock, type SessionHistory } from './history.js';
 import type { CatalogMode, CatalogSkill, ModeSetting } from './shared.js';
 
 export const name = '@dsh-plugin/dsh-force-read-skill';
-export const inject = ['dshLoader', 'tools', 'skills'];
+export const inject = ['tools', 'skills'];
 
 const id = 'dsh-force-read-skill';
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'dsh-force-read-skill': { kind: typeof id; form: 'reminder' };
+    'skill-invocation': { kind: 'skill-invocation'; name: string; form: 'instructions' } & ContextFormed;
+  }
+}
 const denialReason = 'You must read those skills that you should read.';
 /** 预设组合里真正能让模型读到 SKILL 正文的插件行。 */
 const skillReaders = ['@deepseek-ai/dsh-tool-skill', '@deepseek-ai/dsh-tool-executor-ptc'];
@@ -115,9 +122,12 @@ interface CatalogOperationContext {
   readonly signal: AbortSignal;
 }
 
-interface PluginContext extends CordisContext {
-  readonly dshLoader: HostAPI;
+interface PluginContext {
+  readonly baseUrl?: string;
   readonly skills: Skills;
+  get(name: string): unknown;
+  inject?(names: readonly string[], callback: (ctx: PluginContext) => unknown): unknown;
+  effect(fn: () => (() => void) | void, label?: string): () => void;
   on(event: 'tools/pre-execute', listener: (exec: Execution, next: () => Promise<PreDecision>) => Promise<PreDecision>, options?: { prepend?: boolean }): () => void;
   on(event: 'tools/post-execute', listener: (exec: Execution, result: Result, next: () => Promise<PostDecision>) => Promise<PostDecision>): () => void;
   on(event: 'agent/pre-step', listener: (payload: PreStepPayload, next: () => Promise<PreStepDecision>) => Promise<PreStepDecision>, options?: { prepend?: boolean }): () => void;
@@ -168,8 +178,7 @@ async function releaseLease(lease: ScopeLease | undefined): Promise<void> {
 
 /** 注册阅读要求，并在工具请求进入权限检查前执行校验。 */
 export async function apply(ctx: PluginContext): Promise<void> {
-  const loader = ctx.dshLoader;
-  const presets = loader.services.get('agentPresets') as AgentPresets | undefined;
+  const presets = ctx.get('agentPresets') as AgentPresets | undefined;
   const roster = await rosterOf(presets);
 
   // 0.2.x 的 presets 用预设 ID 当字段键；非法键无法声明，其历史值只能丢弃。
@@ -182,7 +191,22 @@ export async function apply(ctx: PluginContext): Promise<void> {
     item: { type: 'text', label: 'SKILL 名称' },
   }));
 
-  const preferences = await loader.config.register<Preferences>(ctx, defineConfig({
+  const injectFn = ctx.inject;
+  const configCtx: Parameters<typeof registerPluginConfig>[0] = {
+    baseUrl: ctx.baseUrl,
+    get: key => ctx.get(key),
+    ...(typeof injectFn === 'function'
+      ? {
+          inject: (names, cb) => injectFn.call(ctx, names, scope => cb({
+            baseUrl: scope.baseUrl,
+            get: key => scope.get(key),
+            effect: fn => scope.effect(() => fn() ?? (() => {})),
+          })),
+        }
+      : {}),
+    effect: fn => ctx.effect(() => fn() ?? (() => {})),
+  };
+  const preferences = await registerPluginConfig<Preferences>(configCtx, defineConfig({
     id,
     packageName: name,
     title: '强制阅读 SKILL',
@@ -245,12 +269,12 @@ export async function apply(ctx: PluginContext): Promise<void> {
       fields: [],
       operations: [{ id: catalogOperation, readOnly: true }],
     }],
-  }));
+  }), { moduleUrl: import.meta.url });
 
   await migrateLegacy(preferences, presets?.defaultId);
 
   /** 技能目录的 cwd：用宿主的默认工作目录，以便包含项目级 `.dsh/skills`。 */
-  const workingDirectory = loader.services.get('workingDirectory') as { readonly defaultDirectory?: unknown } | undefined;
+  const workingDirectory = ctx.get('workingDirectory') as { readonly defaultDirectory?: unknown } | undefined;
   const cwd = typeof workingDirectory?.defaultDirectory === 'string' ? workingDirectory.defaultDirectory : undefined;
 
   const missingModes = new Set<string>();
@@ -415,13 +439,13 @@ export async function apply(ctx: PluginContext): Promise<void> {
     const reason = check(exec);
     return reason === undefined ? next() : { kind: 'deny', reason };
   }, { prepend: true }), `${id}:check`);
-  const tools = loader.services.get('tools') as Tools;
+  const tools = ctx.get('tools') as Tools;
   ctx.effect(() => tools.guard(check), `${id}:guard`);
 
   // 紧跟宿主注入的 skill-catalog，附一条「必须先阅读」提示并列出未读的必读 SKILL。
   // agent/pre-step 是瀑布事件：后注册者的 next() 先返回裸决策，先注册者在后处理阶段才追加
-  // catalog。本插件等 dshLoader 就绪后激活，注册必然晚于 tool-skill；必须用 prepend 把
-  // 监听器排到链首，才能在 await next() 拿到的决策里看见 catalog 并把提醒插到其后。
+  // catalog。本插件注册通常晚于 tool-skill；用 prepend 把监听器排到链首，
+  // 才能在 await next() 拿到的决策里看见 catalog 并把提醒插到其后。
   ctx.effect(() => ctx.on('agent/pre-step', async ({ agent }, next) => {
     const decision = await next();
     if (decision.kind !== 'enter') {
@@ -445,7 +469,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
       '</system-reminder>',
     ].join('\n');
     // v4 会话格式拒绝 kind: 'plugin'，要求生产者自有的 source kind（同 agent-instructions）。
-    const reminder = loader.llm.createUserMessage({
+    const reminder = createUserMessage({
       source: { kind: id, form: 'reminder' },
       content: [{ type: 'text', text }],
     });
@@ -474,9 +498,9 @@ export async function apply(ctx: PluginContext): Promise<void> {
     }
 
     // PTC 的子调用结果只交给程序。附加正文后，模型可在下一步直接读取。
-    const instructions = loader.llm.createUserMessage({
+    const instructions = createUserMessage({
       source: { kind: 'skill-invocation', name: skill, form: 'instructions' },
-      content,
+      content: content as Parameters<typeof createUserMessage>[0]['content'],
     });
     return { ...decision, additionalContexts: [...decision.additionalContexts ?? [], instructions] };
   }), `${id}:deliver-ptc-skill`);
@@ -500,7 +524,8 @@ async function migrateLegacy(
     collect(modeId, Array.isArray(skills) ? skills : []);
   }
   collect(defaultPreset ?? 'standard', snapshot.value.requiredSkills);
-  const stale = Object.keys(snapshot.value.presets ?? {}).length > 0 || (snapshot.value.requiredSkills?.length ?? 0) > 0;
+  const stale = Object.values(snapshot.value.presets ?? {}).some(skills => Array.isArray(skills) && skills.length > 0)
+    || (snapshot.value.requiredSkills?.length ?? 0) > 0;
   if (legacy.size === 0 && !stale) {
     return;
   }

@@ -1,5 +1,5 @@
 /**
- * 面板样式：与 dsh-loader 的 `dshl-` 类并列，统一 `dfrs-` 前缀，
+ * 面板样式：统一使用 `dfrs-` 前缀，
  * 颜色全部走 shell 主题变量，跟随深浅色。
  *
  * @module dsh-force-read-skill/client/styles

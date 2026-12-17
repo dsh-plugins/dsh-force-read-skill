@@ -14,9 +14,7 @@ const PLATFORM_MODULES = [
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
-  // dsh-loader 的 UI 套件产物同样是被 `__ModuleLoader__.load` 包裹的 CJS 闭包，
-  // 静态分析看不到 export，必须 external，运行时由模块表剥掉 `/client` 后缀解析。
-  '@dsh-plugin/dsh-loader/client',
+  '@deepseek-ai/dsh-client-ui-primitives',
 ];
 
 export default defineConfig({

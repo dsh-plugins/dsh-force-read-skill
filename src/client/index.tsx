@@ -6,29 +6,21 @@
  * @module dsh-force-read-skill/client
  */
 import type * as React from 'react';
+import { mountPluginConfig, type ConfigPanelProps } from '@dsh-plugin/dsh-config-api/client';
 import { ModeRulesPanel, type ModeRulesPanelProps } from './ModeRulesPanel.js';
 
 export const name = '@dsh-plugin/dsh-force-read-skill';
-export const inject = ['dshLoaderUi'];
+export const inject = ['slots'];
 
-/** 最小的客户端上下文表面：Cordis 的 effect 与 loader 的 UI 服务。 */
-interface ClientContext {
-  dshLoaderUi: {
-    config: {
-      registerPanel(owner: ClientContext, options: {
-        id: string;
-        configId: string;
-        component: React.ComponentType<ModeRulesPanelProps>;
-      }): () => void;
-    };
-  };
-  effect(fn: () => (() => void) | void): unknown;
-}
+type ClientContext = Parameters<typeof mountPluginConfig>[0];
 
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.dshLoaderUi.config.registerPanel(ctx, {
-    id: 'mode-rules',
-    configId: 'dsh-force-read-skill',
-    component: ModeRulesPanel,
-  }));
+  mountPluginConfig(ctx, {
+    id: 'dsh-force-read-skill',
+    packageName: name,
+    panels: [{
+      id: 'mode-rules',
+      component: ModeRulesPanel as React.ComponentType<ConfigPanelProps>,
+    }],
+  });
 }

@@ -1,5 +1,5 @@
 /**
- * 多选下拉菜单：触发钮 + 平台菜单（经 dsh-loader 的 `DshMenu` 包装层）。
+ * 多选下拉菜单：触发钮 + 平台菜单（使用 `@deepseek-ai/dsh-client-ui-primitives` 的 `Menu`）。
  *
  * 菜单保持展开直到用户点击外部或按 Escape，因此可以连续勾选；
  * 顶部提供筛选框，底部提供“全选当前结果 / 清空”。
@@ -7,7 +7,8 @@
  * @module dsh-force-read-skill/client/SkillMultiSelect
  */
 import * as React from 'react';
-import { DshMenu as Menu, Icon, type MenuEntry } from '@dsh-plugin/dsh-loader/client';
+import { Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Icon } from '@dsh-plugin/dsh-ui-components';
 
 /** 菜单最多同时显示的行数，超出后在菜单内部滚动。 */
 const VISIBLE_ROWS = 5;
@@ -138,7 +139,7 @@ export function SkillMultiSelect({
       side={side}
       items={items}
       footer={footer}
-      maxRows={VISIBLE_ROWS}
+      maxVisibleRows={VISIBLE_ROWS}
       selectedIds={value}
       onSelect={(id: string) => {
         if (id === '__all__') {
