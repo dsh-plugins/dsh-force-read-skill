@@ -8,7 +8,9 @@ export const inject = ['tools', 'skills'];
 
 const id = 'dsh-force-read-skill';
 
-declare module '@deepseek-ai/dsh-llm' {
+import type {} from '@deepseek-ai/dsh-llm/types';
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-force-read-skill': { kind: typeof id; form: 'reminder' };
     'skill-invocation': { kind: 'skill-invocation'; name: string; form: 'instructions' } & ContextFormed;
