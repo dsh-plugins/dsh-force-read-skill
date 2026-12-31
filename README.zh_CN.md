@@ -13,10 +13,9 @@
 
 ## 安装
 
-在同一个 Web 配置档案中安装 dsh-loader 2.0 和本插件。
+在 Web 配置档案（DSH `^0.4.1-alpha.1`）中安装本插件。
 
 ```sh
-dsh plugin --profile web add "@dsh-plugin/dsh-loader@next"
 dsh plugin --profile web add "@dsh-plugin/dsh-force-read-skill"
 ```
 
@@ -29,7 +28,7 @@ dsh plugin --profile web add "@dsh-plugin/dsh-force-read-skill"
 
 插件详情页会渲染 **按模式设置必读 SKILL** 面板。每个模式一行：一个开关加一个多选下拉菜单，菜单只列出**该模式已加载**的 SKILL；菜单在勾选时保持展开，因此一个模式可以一次选中多个必读项，读取其中任意一个即可放行。开关已开但未选择 SKILL 时仍不强制；若某个模式组合里没有可读取 SKILL 的工具（例如极简模式既无 `skill` 工具也无 PTC 执行器），插件会识别出来并跳过该模式，避免把模型的所有工具调用锁死。
 
-面板不单独保存：它编辑的是配置卡片里的草稿，改动随卡片的「保存」按钮或 `Ctrl+S` 与总开关一并提交，共用同一次修订号校验；卡片的「取消修改」「恢复默认值」同样作用于面板。这要求 dsh-loader 支持面板字段绑定（`panel.field`）；不支持时面板自动退回自带的保存按钮。SKILL 选项按每个模式自己的作用域经预设注册表读取，只在该预设内注册的技能只会出现在对应模式下。「刷新技能列表」重新读取目录，之后安装的 SKILL 无需重启即可出现。
+面板不单独保存：它编辑的是配置卡片里的草稿，改动随卡片的「保存」按钮或 `Ctrl+S` 与总开关一并提交，共用同一次修订号校验；卡片的「取消修改」「恢复默认值」同样作用于面板。这由 `@dsh-plugin/dsh-config-api` 的面板字段绑定（`panel.field`）提供；不支持时面板自动退回自带的保存按钮。SKILL 选项按每个模式自己的作用域经预设注册表读取，只在该预设内注册的技能只会出现在对应模式下。「刷新技能列表」重新读取目录，之后安装的 SKILL 无需重启即可出现。
 
 守卫按当前会话生效的预设取用对应设置；无法判定生效预设时不拦截。从 0.1.x / 0.2.x 升级时，旧的平铺列表与按预设列表会自动迁移为按模式设置；已保存但当前不存在的 SKILL 名称保留在配置中，直到手动移除。
 
@@ -51,4 +50,4 @@ npm test
 npm pack --dry-run
 ```
 
-客户端产物 `lib/client.js` 由 tsdown 打包为 `window.__ModuleLoader__.load({ id, factory })` 闭包，由 `package.json` 的 `exports["./client"]` 与 `dsh.client` 声明；它只负责通过 `ctx.dshLoaderUi.config.registerPanel` 注册配置面板。
+客户端产物 `lib/client.js` 由 tsdown 打包为 `window.__ModuleLoader__.load({ id, factory })` 闭包，由 `package.json` 的 `exports["./client"]` 与 `dsh.client` 声明；它通过 `@dsh-plugin/dsh-config-api/client` 挂载配置面板。
